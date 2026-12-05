@@ -20,6 +20,7 @@ import contextvars
 from typing import Optional, Tuple, Union
 
 from tools.mcp.common import _core
+from tools.registry import current_session_tool_scope, registry
 
 ServerKey = str | tuple[str, str]
 
@@ -74,11 +75,21 @@ def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None
     scope = _core._mcp_registry_scope()
     if scope is None:
         return None
+    session_scope = current_session_tool_scope()
+    profile = registry.current_scope_key() if session_scope is not None else None
     with _core._lock:
         key = next((k for k, live in _core._servers.items() if live is server), None)
         if key is None:  # torn down since selection: the name's current route decides
             key = _resolve_server_key(name, scope, current=False)
-        if _key_scope(key) == scope or _core._server_scope_keys.get(key) == scope:
+        owner = _core._server_scope_keys.get(key)
+        if _key_scope(key) == scope or owner == scope:
+            return None
+        # An editor session overlay belongs to its owning profile: connections that profile itself
+        # owns (unscoped in single-profile mode, or owned by *profile*) are not foreign shares.
+        if session_scope is not None and (
+            (_key_scope(key) is None and owner in (None, profile))
+            or owner == profile
+        ):
             return None
         return key, _core._server_adopted_identities.get(key, {}).get(scope)
 
