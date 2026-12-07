@@ -326,11 +326,23 @@ def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None
     scope = _mcp_registry_scope()
     if scope is None:
         return None
+    from tools.registry import current_session_tool_scope, registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    session_scope = current_session_tool_scope()
+    profile = registry.current_scope_key() if session_scope is not None else None
     with _store.lock:
         key = next((k for k, live in _store.servers.items() if live is server), None)
         if key is None:
             key = _resolve_server_key(name, scope, current=False)
-        if _key_scope(key) == scope or _store.scope_keys.get(key) == scope:
+        owner = _store.scope_keys.get(key)
+        if _key_scope(key) == scope or owner == scope:
+            return None
+        # An editor session overlay belongs to its owning profile: connections that profile itself
+        # owns (unscoped in single-profile mode, or owned by *profile*) are not foreign shares.
+        if session_scope is not None and (
+            (_key_scope(key) is None and owner in (None, profile))
+            or owner == profile
+        ):
             return None
         return key, _store.adopted_identities.get(key, {}).get(scope)
 
